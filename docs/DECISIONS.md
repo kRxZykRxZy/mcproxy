@@ -187,3 +187,11 @@ SDK. Consequences and plan:
   `Mcp-Session-Id` header (line 547 of the SDK: `sessionId = sessionIdGenerator?.()`). Sessionful mode
   returns one. Real curl traces (initialize -> tools/list -> tools/call echo) pasted into run notes
   for both modes.
+
+## Endpoint "test connection" probe (§4.3)
+
+- `probeEndpoint` (apps/proxy/src/probe.ts) performs a real initialize + tools/list against an
+  upstream via the SAME SSRF guard as proxying, and returns {ok, protocolVersion, serverInfo,
+  toolCount, tools, latencyMs, authStatus}. Supports optional bearer credential and tolerates both
+  SSE and JSON responses. This is the reusable backend for the dashboard "Test connection" button.
+  Verified by integration tests against the fixture (auth-required + auth-optional + SSRF/localhost blocks).
