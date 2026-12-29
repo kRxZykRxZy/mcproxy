@@ -7,6 +7,7 @@ import {
   evaluateToolCallPolicy,
   JsonRpcRequest,
   decryptSecret,
+  redactValue,
   type Policy,
 } from '@mcproxy/shared';
 import { type EndpointSummary } from '@mcproxy/db';
@@ -417,10 +418,14 @@ function logRow(
   env: Envelope | null, body: Buffer | null, status: string, result: unknown, error: unknown,
   requestId: string, tStart: number, upstreamMs: number, responseBytes = 0,
 ): Parameters<LogBuffer['log']>[0] {
+  const argsForStorage = method === 'tools/call' ? env?.arguments : undefined;
+  const redactedArgs = redactValue(argsForStorage);
+  const redactedRes = redactValue(result);
+  const redacted = redactedArgs.redacted || (result !== undefined && redactedRes.redacted);
   return {
     userId: keyRow.userId, apiKeyId: keyRow.id, upstreamHost: hostOnly(upstreamParam), method,
-    toolName, status, arguments: method === 'tools/call' ? env?.arguments : undefined,
-    result, error, redacted: false, truncated: false,
+    toolName, status, arguments: redactedArgs.value, result: redactedRes.value, error, redacted,
+    truncated: false,
     requestBytes: body?.length ?? 0, responseBytes,
     overheadMs: Date.now() - tStart - upstreamMs, upstreamMs, totalMs: Date.now() - tStart,
     clientName: undefined, clientVersion: undefined, protocolVersion: env?.version,

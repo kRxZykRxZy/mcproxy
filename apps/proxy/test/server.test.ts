@@ -235,6 +235,22 @@ describe('proxy vertical slice (real Postgres + fixture)', () => {
     expect(rows.some((r) => r.status === 'client_aborted')).toBe(true);
   });
 
+  it('redacts secrets in stored tool-call arguments/results (\u00a79.5)', async () => {
+    await resetPolicy({});
+    const h = await newSession();
+    const call = await post({ jsonrpc: '2.0', id: 50, method: 'tools/call', params: { name: 'echo', arguments: { text: 'row', password: 'hunter2' } } }, goodKey, h);
+    expect(call.status).toBe(200);
+    const sec = await post({ jsonrpc: '2.0', id: 51, method: 'tools/call', params: { name: 'secret_tool', arguments: {} } }, goodKey, h);
+    expect(sec.status).toBe(200);
+    await log.flush();
+    const rows = await waitForRows(ctx.db, userId, (rs) => rs.some((r) => (r as { requestId?: string; redacted?: boolean }).requestId === '51'));
+    const r50 = rows.find((r) => (r as { requestId?: string }).requestId === '50') as { arguments?: unknown; redacted?: boolean } | undefined;
+    const r51 = rows.find((r) => (r as { requestId?: string }).requestId === '51') as { result?: unknown; redacted?: boolean } | undefined;
+    expect(JSON.stringify(r50?.arguments)).not.toContain('hunter2');
+    expect(r51?.redacted).toBe(true);
+    expect(JSON.stringify(r51?.result)).not.toContain('mcp_live_zX9');
+  });
+
   it('routes /mcp/<endpointId> and injects encrypted upstream bearer auth (client key never forwarded)', async () => {
     await resetPolicy({});
     const endpointId = randomUUID();
