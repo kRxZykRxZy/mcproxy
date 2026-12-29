@@ -1,0 +1,24 @@
+{
+  "name": "@mcproxy/fixtures",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/server.ts",
+    "start": "node dist/server.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint src --max-warnings 0",
+    "test:unit": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "vitest": "^2.1.8"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

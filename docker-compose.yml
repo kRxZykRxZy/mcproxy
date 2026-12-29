@@ -1,0 +1,10 @@
+# Local dev infrastructure for MCProxy.
+# The fake MCP upstream fixture runs as a normal node process (needs no container):
+#   npm run dev -w packages/fixtures   (FIXTURE_PORT=9100 by default)
+# The proxy core:  npm run dev -w apps/proxy
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "no"]
