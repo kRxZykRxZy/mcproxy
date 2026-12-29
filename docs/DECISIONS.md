@@ -104,3 +104,38 @@ contract; where we deviate or choose among options, it is recorded here.
   malformed-response upstream mode (added in the proxy/phase-3 test suite), not a throwing tool.
 - **npm workspaces scripting**: root `npm run test` maps to `test:unit -ws` because workspaces use
   `test:unit` (vitest). Keep the names aligned.
+
+## Protocol version matrix (verified against @modelcontextprotocol/sdk 1.32.3)
+
+`SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25' (LATEST), '2025-06-18', '2025-03-26', '2024-11-05', '2024-10-07']`
+with `DEFAULT_NEGOTIATED_PROTOCOL_VERSION = '2025-03-26'` (matches spec: no version → 2025-03-26).
+
+**The SDK does NOT implement 2026-07-28** (the spec's current stateless version with
+`server/discover`, `_meta` protocol version/capabilities, and `MCP-Protocol-Version` /
+`Mcp-Method` / `Mcp-Name` mirroring headers). The 2026-07-28 feature set is ahead of the released
+SDK. Consequences and plan:
+- Our **proxy core never depends on the SDK**; it forwards raw JSON-RPC bodies byte-for-byte
+  (transparency requirement). For a client that speaks 2026-07-28, the proxy must pass through
+  `2026-07-28` and the mirroring headers **without SDK parsing** — i.e. raw passthrough. This is
+  compatible, because an unsupported/mismatched version is rejected by the *upstream* and forwarded
+  faithfully by us; we never re-implement 2026-07-28 ourselves.
+- The **fixture** (SDK-based) supports 2025-11-25 sessionful and the SDK's own stateless transport
+  (`sessionIdGenerator: undefined`, still on the 2025-11-25 protocol). A **true 2026-07-28 raw
+  upstream fixture** (server/discover + header mirroring) is planned for the proxy core/Phase-3
+  integration suite so we can prove 2026-07-28 end-to-end through raw passthrough.
+- Accept-on-proxy: `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26` (+ tolerate older).
+
+## npm audit triage (recorded 2026-12-29, SDK 1.32.3, zod deduped 3.25.76)
+
+- **Production runtime: 1 high — zod `<4.6.6` (GHSA-mrhx-c7xc-m3w5): memory exhaustion on
+  oversized constrained collections.** The fix requires zod@4; the SDK pins zod@3 (via
+  `zod-to-json-schema`), so a full fix cannot land yet without breaking SDK compatibility.
+  Mitigations (documented accepted risk): (1) every zod boundary is reached only after our
+  request/response **body-size caps** (10 MB default) limit input size; (2) our boundary schemas use
+  **unconstrained** `z.record(z.string(), z.unknown())` / strings — not pathological constrained
+  collections; (3) tracked: revisit on zod@4 adoption when the SDK supports it.
+- **Dev/test only (not shipped):** vitest/vite path-traversal + code-injection (moderate),
+  esbuild dev-server cross-site request (moderate), tinypool prototype-pollution→RCE (critical ×2,
+  vitest worker options), zod (already counted). These never reach production artifacts.
+- CI wires `npm audit --omit=dev` (non-blocking) on every push; the remaining prod item is the
+  documented zod@3 accepted-risk above.
