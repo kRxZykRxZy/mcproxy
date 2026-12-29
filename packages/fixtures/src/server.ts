@@ -134,6 +134,8 @@ export function createFixtureServer(opts: {
 }) {
   const { mode, authToken } = opts;
 
+  let requestCount = 0;
+
   const buildMcpServer = () => {
     const s = new McpServer({ name: 'mcproxy-fixture', version: '1.0.0' });
     registerTools(s);
@@ -152,9 +154,10 @@ export function createFixtureServer(opts: {
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method === 'GET' && req.url === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, mode, tools: 10 }));
+      res.end(JSON.stringify({ ok: true, mode, tools: 10, requestCount }));
       return;
     }
+    requestCount++;
 
     if (!authOk(req)) {
       res.writeHead(401, { 'content-type': 'application/json' });
@@ -222,6 +225,7 @@ export function createFixtureServer(opts: {
         server.close(() => resolve());
       }),
     sessions,
+    getRequestCount: () => requestCount,
   };
 }
 
