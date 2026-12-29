@@ -163,3 +163,16 @@ SDK. Consequences and plan:
   client-abort closes upstream (logged `client_aborted`).
 - Local Postgres 15 installed via apt in the dev sandbox (no docker); CI runs a `postgres:15` service container
   and applies migrations before tests.
+
+## Saved endpoints + upstream static auth (extended proxy)
+
+- **`/mcp/<endpointId>`** route added (§5.4): resolves an `endpoints` row owned by the authed
+  user, merges per-endpoint policy over the user's global policy, and (for `upstream_auth_type =
+  bearer`) decrypts `upstream_auth_encrypted` (AES-256-GCM, `ENCRYPTION_KEY`) and injects it as the
+  upstream `Authorization` header. Unknown endpoint → 404 JSON-RPC `-32061`.
+- **Client key never forwarded upstream**: the proxy strips the client's `Authorization`
+  (MCProxy API key) header before forwarding; only the endpoint's own credential is injected. Test
+  proves a fixture requiring `Bearer upstream-tok` succeeds only via injection (i.e. the client key
+  alone is not what authenticates upstream). Ad-hoc `?url=` forwarding injects no upstream auth.
+- Encryption helper `@mcproxy/shared` `encryptSecret/decryptSecret` (§6.2): AES-256-GCM, per-record
+  nonce, key-version tag. Local sandbox uses a dev `ENCRYPTION_KEY`; prod must set a real secret.

@@ -6,8 +6,10 @@ import {
   MCProxyHttpStatus,
   evaluateToolCallPolicy,
   JsonRpcRequest,
+  decryptSecret,
   type Policy,
 } from '@mcproxy/shared';
+import { type EndpointSummary } from '@mcproxy/db';
 import type { ProxyConfig } from './env.js';
 import type { KeyAuthenticator } from './auth.js';
 import type { LogBuffer } from './logger.js';
@@ -18,6 +20,8 @@ export interface ProxyDeps {
   authenticateKey: KeyAuthenticator['authenticate'];
   log: LogBuffer;
   getUserPolicy: (userId: string) => Promise<Policy>;
+  getEndpoint: (userId: string, endpointId: string) => Promise<EndpointSummary | null>;
+  encryptionKey: string;
   dbProbe: () => Promise<boolean>;
 }
 
@@ -59,7 +63,7 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer>
 
 function forwardedHeaders(req: IncomingMessage): Record<string, string> {
   const drop = new Set([
-    'host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'cookie',
+    'host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'cookie', 'authorization',
     'content-length', 'content-md5', 'expect', 'x-forwarded-for', 'x-forwarded-proto', 'accept-encoding',
   ]);
   const out: Record<string, string> = {};
@@ -132,6 +136,7 @@ export function createProxyServer(config: ProxyConfig, deps: ProxyDeps) {
         case '/mcp':
           return await handleMcp(req, res, { config, deps }, url, requestId);
         default:
+          if (url.pathname.startsWith('/mcp/')) return await handleMcp(req, res, { config, deps }, url, requestId);
           return json(res, 404, { error: 'not_found' });
       }
     } catch (err) {
@@ -151,9 +156,11 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
   const { config, deps } = ctx;
   const tStart = Date.now();
 
-  const upstreamParam = url.searchParams.get('url');
-  if (!upstreamParam) {
-    return json(res, MCProxyHttpStatus.badRequest, buildMcProxyError(MCProxyErrorCode.malformedRequest, 'Missing ?url= upstream parameter', null));
+  // Two entry shapes: saved endpoint (/mcp/<endpointId>) or ad-hoc (?url=...).
+  const endpointId = parseEndpointId(url.pathname);
+  const adHocUrl = url.searchParams.get('url');
+  if (!endpointId && !adHocUrl) {
+    return json(res, MCProxyHttpStatus.badRequest, buildMcProxyError(MCProxyErrorCode.malformedRequest, 'Missing ?url= parameter or endpoint id', null));
   }
 
   const key = extractApiKey(req, url);
@@ -167,7 +174,6 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
     return json(res, MCProxyHttpStatus.badKey, e);
   }
 
-  // Read body (POST/GET/DELETE)
   let body: Buffer | null = null;
   if (req.method === 'POST' || req.method === 'PUT') {
     try {
@@ -183,20 +189,50 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
   const toolName = env?.toolName;
   const requestIdForLogs = env?.id !== undefined ? `${env.id}` : requestId;
 
-  // Policy (blocklist/allowlist) — evaluated BEFORE any upstream fetch.
+  // Resolve upstream URL, effective policy and optional upstream bearer auth (§4.3/§10.3.2).
+  let upstreamUrl: string;
+  let effectivePolicy: Policy = await deps.getUserPolicy(keyRow.userId);
+  let authHeader: string | null = null;
+  let upstreamHostLabel: string | null;
+
+  if (endpointId) {
+    const ep = await deps.getEndpoint(keyRow.userId, endpointId);
+    if (!ep) {
+      const e = buildMcProxyError(MCProxyErrorCode.endpointNotFound, 'Unknown endpoint.', env?.id);
+      return json(res, MCProxyHttpStatus.notFound, e);
+    }
+    upstreamUrl = ep.upstreamUrl;
+    effectivePolicy = { ...effectivePolicy, ...ep.policy };
+    if (ep.upstreamAuthType === 'bearer' && ep.upstreamAuthEncrypted) {
+      try {
+        const token = decryptSecret(ep.upstreamAuthEncrypted, deps.encryptionKey);
+        authHeader = `Bearer ${token}`;
+      } catch {
+        const e = buildMcProxyError(MCProxyErrorCode.upstreamUnreachable, 'Upstream credential could not be decrypted; re-save the endpoint.', env?.id);
+        return json(res, MCProxyHttpStatus.upstreamUnreachable, e);
+      }
+    }
+    upstreamHostLabel = hostOnly(upstreamUrl);
+  } else {
+    upstreamUrl = adHocUrl!;
+    upstreamHostLabel = hostOnly(upstreamUrl);
+  }
+
+  // Policy — evaluated BEFORE any upstream fetch.
   if (method === 'tools/call' && toolName) {
-    const policy = await deps.getUserPolicy(keyRow.userId);
-    const decision = evaluateToolCallPolicy(policy, toolName, env!.arguments ?? {});
-    if (decision.action !== 'allow') {
-      const blocked = decision.action === 'block';
+    const decision = evaluateToolCallPolicy(effectivePolicy, toolName, env!.arguments ?? {});
+    if (decision.action === 'block' || decision.action === 'approve') {
+      const status = decision.action === 'block' ? 'blocked' : 'approval_pending';
       deps.log.log({
-        userId: keyRow.userId, apiKeyId: keyRow.id, upstreamHost: hostOnly(upstreamParam), method,
-        toolName, status: blocked ? 'blocked' : 'blocked', arguments: env!.arguments, redacted: false,
+        userId: keyRow.userId, apiKeyId: keyRow.id, upstreamHost: upstreamHostLabel, method,
+        toolName, status, arguments: env!.arguments, redacted: false,
         requestBytes: body?.length ?? 0, error: { code: MCProxyErrorCode.blockedByPolicy, ruleId: decision.ruleId, reason: decision.reason },
         requestId: requestIdForLogs, overheadMs: Date.now() - tStart, upstreamMs: 0, totalMs: Date.now() - tStart,
       });
       const e = buildMcProxyError(MCProxyErrorCode.blockedByPolicy,
-        `Tool "${toolName}" is blocked by your MCProxy policy (rule: ${decision.ruleId} — ${decision.reason}). This is a policy decision, not a transient failure.`,
+        `Tool "${toolName}" is blocked by your MCProxy policy (rule: ${decision.ruleId} — ${decision.reason}). This is a policy decision, not a transient failure${
+          decision.action === 'approve' ? '. This tool requires human approval (approval flow pending).' : ''
+        }`,
         env?.id);
       return json(res, MCProxyHttpStatus.blocked, e);
     }
@@ -205,8 +241,8 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
   // SSRF guard — mandatory before any upstream fetch.
   let target: ForwardTarget;
   try {
-    const pinned = await validateUpstreamUrl(upstreamParam, { allowHttp: config.allowHttpUpstreams, allowLocalhost: config.allowLocalhostUpstreams });
-    const u = new URL(upstreamParam);
+    const pinned = await validateUpstreamUrl(upstreamUrl, { allowHttp: config.allowHttpUpstreams, allowLocalhost: config.allowLocalhostUpstreams });
+    const u = new URL(upstreamUrl);
     target = { ...pinned, requestPath: u.pathname + u.search };
   } catch (err) {
     if (err instanceof SsrfError) {
@@ -216,20 +252,23 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
     return json(res, MCProxyHttpStatus.badRequest, buildMcProxyError(MCProxyErrorCode.malformedRequest, 'Invalid upstream URL', env?.id));
   }
 
+  const fwHeaders = forwardedHeaders(req);
+  if (authHeader) fwHeaders['authorization'] = authHeader;
+
   const tUpstream = Date.now();
   let stream;
   try {
     stream = await openUpstream({
       method: (req.method as 'GET' | 'POST' | 'DELETE') ?? 'GET',
       target,
-      headers: forwardedHeaders(req),
+      headers: fwHeaders,
       body: body ?? undefined,
       maxRedirects: config.ssrfMaxRedirects,
     });
   } catch (err) {
     const status = err instanceof UpstreamError ? MCProxyHttpStatus.upstreamUnreachable : MCProxyHttpStatus.badRequest;
     const code = err instanceof UpstreamError ? MCProxyErrorCode.upstreamUnreachable : MCProxyErrorCode.malformedRequest;
-    deps.log.log(logRow(keyRow, method, toolName, upstreamParam, env, body, 'upstream_error', undefined, { code, message: err instanceof Error ? err.message : 'upstream failed' }, requestIdForLogs, tStart, 0));
+    deps.log.log(logRow(keyRow, method, toolName, upstreamUrl, env, body, 'upstream_error', undefined, { code: 'upstream_error', message: err instanceof Error ? err.message : 'upstream failed' }, requestIdForLogs, tStart, 0));
     if (!res.headersSent) json(res, status, buildMcProxyError(code, err instanceof Error ? err.message : 'forward failed', env?.id));
     else res.end();
     return;
@@ -239,7 +278,6 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
   const sse = isSse(ct);
   const total = stream.status;
 
-  // Response headers
   const respHeaders: AnyRecord = {
     'content-type': ct,
     'x-mcproxy-request-id': requestId,
@@ -253,7 +291,6 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
   if (!res.headersSent) res.writeHead(total, respHeaders);
 
   if (!sse) {
-    // buffered path (JSON)
     let out: Buffer;
     try {
       out = await bufferUpstream(stream, config.maxResponseBytes);
@@ -261,19 +298,18 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
       const e = buildMcProxyError(MCProxyErrorCode.upstreamProtocolError, err instanceof Error ? err.message : 'upstream error', env?.id);
       if (!res.headersSent) json(res, MCProxyHttpStatus.badRequest, e);
       else res.end();
-      deps.log.log(logRow(keyRow, method, toolName, upstreamParam, env, body, 'upstream_error', undefined, { code: MCProxyErrorCode.upstreamProtocolError, message: (err as Error).message }, requestIdForLogs, tStart, Date.now() - tUpstream));
+      deps.log.log(logRow(keyRow, method, toolName, upstreamUrl, env, body, 'upstream_error', undefined, { code: MCProxyErrorCode.upstreamProtocolError, message: (err as Error).message }, requestIdForLogs, tStart, Date.now() - tUpstream));
       return;
     }
     const tEnd = Date.now();
     const result = parseJsonResult(out);
-    deps.log.log(logRow(keyRow, method, toolName, upstreamParam, env, body, 'ok', result, undefined, requestIdForLogs, tStart, tEnd - tUpstream, out.length));
+    deps.log.log(logRow(keyRow, method, toolName, upstreamUrl, env, body, 'ok', result, undefined, requestIdForLogs, tStart, tEnd - tUpstream, out.length));
     updateServerTiming(res, tStart, tUpstream, tEnd);
     if (!res.headersSent) res.writeHead(total, respHeaders);
     res.end(out);
     return;
   }
 
-  // Streaming SSE path: emit incrementally, tee events for logging, honor client abort + idle stall.
   let finished = false;
   let clientGone = false;
   let sseLog: unknown;
@@ -297,19 +333,17 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
 
   try {
     armIdle();
-    let first = true;
     for await (const chunk of stream.body) {
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
       sseLog = sseLog ?? teeSse(chunk);
       res.write(Buffer.from(chunk));
-      if (first) { first = false; }
       armIdle();
     }
     finished = true;
     if (idleTimer) clearTimeout(idleTimer);
     const tEnd = Date.now();
     const status = clientGone ? 'client_aborted' : 'ok';
-    deps.log.log(logRow(keyRow, method, toolName, upstreamParam, env, body, status, clientGone ? undefined : sseResult(sseLog), undefined, requestIdForLogs, tStart, tEnd - tUpstream));
+    deps.log.log(logRow(keyRow, method, toolName, upstreamUrl, env, body, status, clientGone ? undefined : sseResult(sseLog), undefined, requestIdForLogs, tStart, tEnd - tUpstream));
     if (!clientGone && !res.writableEnded) {
       updateServerTiming(res, tStart, tUpstream, tEnd);
       res.end();
@@ -317,9 +351,14 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, ctx: ProxyCo
   } catch (err) {
     finished = true;
     stream.destroy();
-    deps.log.log(logRow(keyRow, method, toolName, upstreamParam, env, body, 'client_aborted', undefined, { code: 'stream_error', message: (err as Error).message }, requestIdForLogs, tStart, Date.now() - tUpstream));
+    deps.log.log(logRow(keyRow, method, toolName, upstreamUrl, env, body, 'client_aborted', undefined, { code: 'stream_error', message: (err as Error).message }, requestIdForLogs, tStart, Date.now() - tUpstream));
     if (!res.writableEnded) res.end();
   }
+}
+
+function parseEndpointId(pathname: string): string | null {
+  const m = /^\/mcp\/([0-9a-fA-F-]{1,64})$/.exec(pathname);
+  return m ? m[1]! : null;
 }
 
 // --- helpers ---

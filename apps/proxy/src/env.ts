@@ -20,6 +20,7 @@ export interface ProxyConfig extends OverridableConfig {
   logLevel: string;
   databaseUrl: string;
   keyHashPepper: string;
+  encryptionKey: string;
 }
 
 const ProxyEnvSchema = buildEnvSchema({
@@ -49,6 +50,7 @@ const ProxyEnvSchema = buildEnvSchema({
     PROXY_ALLOWED_KEYS: optStrEnv('PROXY_ALLOWED_KEYS', ''),
     LOG_LEVEL: optStrEnv('LOG_LEVEL', 'info'),
     KEY_HASH_PEPPER: optStrEnv('KEY_HASH_PEPPER', 'mcproxy-dev-pepper'),
+    ENCRYPTION_KEY: optStrEnv('ENCRYPTION_KEY', 'mcproxy-dev-encryption-key'),
   },
 });
 
@@ -85,5 +87,6 @@ export function loadProxyConfig(env: Record<string, unknown> = process.env): Pro
     logLevel: out.LOG_LEVEL,
     databaseUrl: out.DATABASE_URL,
     keyHashPepper: out.KEY_HASH_PEPPER,
+    encryptionKey: out.ENCRYPTION_KEY,
   };
 }

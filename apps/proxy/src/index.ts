@@ -1,5 +1,5 @@
 import { EnvValidationError } from '@mcproxy/shared';
-import { createDb, getUserPolicy } from '@mcproxy/db';
+import { createDb, getUserPolicy, getEndpoint } from '@mcproxy/db';
 import { loadProxyConfig as loadProxy } from './env.js';
 import { createProxyServer } from './server.js';
 import { createKeyAuthenticator } from './auth.js';
@@ -35,6 +35,8 @@ export async function start() {
     authenticateKey: authenticator.authenticate,
     log,
     getUserPolicy: (userId: string) => getUserPolicy(db, userId),
+    getEndpoint: (userId: string, endpointId: string) => getEndpoint(db, userId, endpointId),
+    encryptionKey: config.encryptionKey,
     dbProbe: async () => {
       await db.execute('select 1');
       return true;

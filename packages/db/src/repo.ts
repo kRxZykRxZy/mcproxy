@@ -1,5 +1,5 @@
 import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
-import { apiKeys, toolCalls, users, userPolicies, type ApiKeyRow } from './schema.js';
+import { apiKeys, endpoints, toolCalls, users, userPolicies, type ApiKeyRow } from './schema.js';
 import { type Db } from './client.js';
 
 /**
@@ -20,6 +20,37 @@ export async function findActiveKeyByHash(db: Db, lookupHash: string): Promise<A
 /** Best-effort last-used update (swallow errors). */
 export function touchKeyUsage(db: Db, keyId: string): void {
   void db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, keyId)).catch(() => undefined);
+}
+
+export interface EndpointSummary {
+  id: string;
+  userId: string;
+  name: string;
+  upstreamUrl: string;
+  upstreamAuthType: string;
+  upstreamAuthEncrypted: string | null;
+  policy: Record<string, unknown>;
+  timeoutS: number;
+}
+
+/** Look up a saved endpoint owned by the given user. */
+export async function getEndpoint(db: Db, userId: string, endpointId: string): Promise<EndpointSummary | null> {
+  const rows = await db
+    .select()
+    .from(endpoints)
+    .where(and(eq(endpoints.id, endpointId), eq(endpoints.userId, userId)));
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    userId: r.userId,
+    name: r.name,
+    upstreamUrl: r.upstreamUrl,
+    upstreamAuthType: r.upstreamAuthType,
+    upstreamAuthEncrypted: r.upstreamAuthEncrypted,
+    policy: (r.policy ?? {}) as Record<string, unknown>,
+    timeoutS: r.timeoutS,
+  };
 }
 
 export async function getOrCreateUser(db: Db, userId: string, email: string): Promise<void> {

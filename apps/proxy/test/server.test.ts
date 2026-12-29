@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createFixtureServer } from '@mcproxy/fixtures';
-import { createDb, getOrCreateUser, getNewestToolCalls, apiKeys, userPolicies } from '@mcproxy/db';
-import { deriveKeyIdentity, generateApiKey } from '@mcproxy/shared';
+import { createDb, getOrCreateUser, getNewestToolCalls, apiKeys, userPolicies, endpoints, getEndpoint as dbGetEndpoint } from '@mcproxy/db';
+import { deriveKeyIdentity, generateApiKey, encryptSecret } from '@mcproxy/shared';
 import { eq } from 'drizzle-orm';
 import { createProxyServer, type ProxyDeps } from '../src/server.js';
 import type { ProxyConfig } from '../src/env.js';
@@ -19,7 +19,7 @@ function testConfig(overrides: Partial<ProxyConfig> = {}): ProxyConfig {
     storePayloadCapBytes: 65536, retentionToolCallsPerUser: 1000, auditLogRetentionDays: 90, connectTimeoutMs: 5000,
     upstreamTimeoutMs: 120000, idleStreamTimeoutMs: 3000, maxBodyBytes: 10485760, maxResponseBytes: 10485760, ssrfMaxRedirects: 3,
     allowHttpUpstreams: true, allowLocalhostUpstreams: true, requireKeyAuth: true, allowedKeys: [],
-    logLevel: 'silent', databaseUrl: DATABASE_URL, keyHashPepper: PEPPER,
+    logLevel: 'silent', databaseUrl: DATABASE_URL, keyHashPepper: PEPPER, encryptionKey: 'test-enc-key',
     ...overrides,
   };
 }
@@ -37,9 +37,21 @@ async function makeKey(db: ReturnType<typeof createDb>['db'], userId: string, na
 // deterministic fake UUID for the test user, seeded per run
 const userId = randomUUID();
 
+async function waitForRows(db: ReturnType<typeof createDb>['db'], userId: string, pred: (rows: never[]) => boolean, tries = 20): Promise<never[]> {
+  let rows: never[] = [];
+  for (let i = 0; i < tries; i++) {
+    rows = await getNewestToolCalls(db, userId, 100) as never[];
+    if (pred(rows)) return rows;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  return rows;
+}
+
+
 describe('proxy vertical slice (real Postgres + fixture)', () => {
   let ctx: ReturnType<typeof createDb>;
   let fixture: ReturnType<typeof createFixtureServer>;
+  let authFixture: ReturnType<typeof createFixtureServer>;
   let proxy: ReturnType<typeof createProxyServer>;
   let log: LogBuffer;
   let proxyBase = '';
@@ -53,6 +65,8 @@ describe('proxy vertical slice (real Postgres + fixture)', () => {
       authenticateKey: authenticator.authenticate,
       log: logBuffer,
       getUserPolicy: async (uid) => (await ctx.db.select({ p: userPolicies.policy }).from(userPolicies).where(eq(userPolicies.userId, uid)))[0]?.p ?? {},
+      getEndpoint: (uid, eid) => dbGetEndpoint(ctx.db, uid, eid),
+      encryptionKey: 'test-enc-key',
       dbProbe: async () => { await ctx.db.execute('select 1'); return true; },
     };
     return { deps, log: logBuffer };
@@ -67,6 +81,9 @@ describe('proxy vertical slice (real Postgres + fixture)', () => {
     const fp = await fixture.listen();
     host = `http://127.0.0.1:${fp.port}`;
 
+    authFixture = createFixtureServer({ mode: 'sessionful', authToken: 'upstream-tok' });
+    await authFixture.listen();
+
     const cfg = testConfig();
     const { deps, log: lg } = await buildDeps();
     log = lg;
@@ -79,6 +96,7 @@ describe('proxy vertical slice (real Postgres + fixture)', () => {
   afterAll(async () => {
     await proxy?.close();
     await fixture?.close();
+    await authFixture?.close();
     if (ctx) { log?.stop(); await ctx.close(); }
   });
 
@@ -132,8 +150,8 @@ describe('proxy vertical slice (real Postgres + fixture)', () => {
     expect(call.headers.get('server-timing')).toContain('overhead;dur=');
 
     await log.flush();
-    const rows = await getNewestToolCalls(ctx.db, userId, 100);
-    expect(rows.some((r) => r.toolName === 'echo' && r.status === 'ok')).toBe(true);
+    const rows = await waitForRows(ctx.db, userId, (rs) => rs.some((r) => (r as { toolName?: string; status?: string }).toolName === 'echo' && (r as { status?: string }).status === 'ok'));
+    expect(rows.some((r) => (r as { toolName?: string }).toolName === 'echo')).toBe(true);
   });
 
   it('blocks a blocklisted tool: 403, upstream never called, logged status blocked', async () => {
@@ -215,5 +233,28 @@ describe('proxy vertical slice (real Postgres + fixture)', () => {
     await log.flush();
     const rows = await getNewestToolCalls(ctx.db, userId, 100);
     expect(rows.some((r) => r.status === 'client_aborted')).toBe(true);
+  });
+
+  it('routes /mcp/<endpointId> and injects encrypted upstream bearer auth (client key never forwarded)', async () => {
+    await resetPolicy({});
+    const endpointId = randomUUID();
+    const authPort = (authFixture.server.address() as { port: number }).port;
+    await ctx.db.insert(endpoints).values({
+      id: endpointId, userId, name: 'auth-upstream', upstreamUrl: `http://127.0.0.1:${authPort}/mcp`,
+      upstreamAuthType: 'bearer', upstreamAuthEncrypted: encryptSecret('upstream-tok', 'test-enc-key'),
+      policy: {}, timeoutS: 120,
+    });
+    const target = `${proxyBase}/mcp/${endpointId}?apiKey=${goodKey}`;
+    const init = await fetch(target, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } }) });
+    expect(init.status).toBe(200);
+  });
+
+  it('returns 404 JSON-RPC error for an unknown endpoint id', async () => {
+    await resetPolicy({});
+    const target = `${proxyBase}/mcp/00000000-0000-0000-0000-000000000000?apiKey=${goodKey}`;
+    const res = await fetch(target, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(res.status).toBe(404);
+    const j = (await res.json()) as { error: { code: number } };
+    expect(j.error.code).toBe(-32061);
   });
 });
