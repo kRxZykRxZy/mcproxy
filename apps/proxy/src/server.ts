@@ -88,7 +88,7 @@ function extractApiKey(req: IncomingMessage, url: URL): string | null {
   return null;
 }
 
-interface Envelope {
+export interface Envelope {
   id: string | number | null | undefined;
   method: string;
   toolName?: string;
@@ -96,7 +96,7 @@ interface Envelope {
   version?: string;
 }
 
-function parseEnvelope(body: Buffer | null): Envelope | null {
+export function parseEnvelope(body: Buffer | null): Envelope | null {
   if (!body || body.length === 0) return null;
   let parsed: unknown;
   try {

@@ -176,3 +176,14 @@ SDK. Consequences and plan:
   alone is not what authenticates upstream). Ad-hoc `?url=` forwarding injects no upstream auth.
 - Encryption helper `@mcproxy/shared` `encryptSecret/decryptSecret` (§6.2): AES-256-GCM, per-record
   nonce, key-version tag. Local sandbox uses a dev `ENCRYPTION_KEY`; prod must set a real secret.
+
+## Proxy envelope classification (verified)
+
+- `parseEnvelope` (apps/proxy/src/server.ts, exported for tests) classifies a raw body into
+  {id, method, toolName, arguments, version}. It tolerates JSON-RPC batches (uses the first request),
+  tolerates unknown/empty methods (forwarded raw), and returns null on malformed/empty/non-JSON
+  without throwing — covered by dedicated unit tests (test/envelope.test.ts).
+- **Stateless = no session**: verified by curl that the fixture in stateless mode returns NO
+  `Mcp-Session-Id` header (line 547 of the SDK: `sessionId = sessionIdGenerator?.()`). Sessionful mode
+  returns one. Real curl traces (initialize -> tools/list -> tools/call echo) pasted into run notes
+  for both modes.
