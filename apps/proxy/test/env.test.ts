@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { loadProxyConfig } from '../src/env.js';
 
 const baseEnv: Record<string, unknown> = {
+  DATABASE_URL: 'postgres://mcproxy:mcproxy_dev@127.0.0.1:5432/mcproxy',
   PROXY_PORT: '8787',
   WS_PORT: '8788',
   APP_URL: 'https://mcproxy.io',

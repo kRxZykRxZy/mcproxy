@@ -12,6 +12,21 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: mcproxy
+          POSTGRES_PASSWORD: mcproxy_dev
+          POSTGRES_DB: mcproxy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mcproxy" --health-interval 5s
+          --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgres://mcproxy:mcproxy_dev@localhost:5432/mcproxy
+      KEY_HASH_PEPPER: ci-test-pepper
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,7 +39,9 @@ jobs:
         run: npm run typecheck
       - name: Lint
         run: npm run lint
-      - name: Unit + integration tests
+      - name: Apply DB migrations
+        run: npm run migrate -w packages/db
+      - name: Unit + integration tests (incl. real-Postgres suites)
         run: npm run test
       - name: Build
         run: npm run build

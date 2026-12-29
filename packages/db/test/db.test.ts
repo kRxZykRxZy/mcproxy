@@ -28,7 +28,7 @@ describe('db package (real Postgres)', () => {
     await getOrCreateUser(ctx.db, userId, 'db-test@example.com');
 
     const secret = generateApiKey();
-    const id = deriveKeyIdentity(secret);
+    const id = deriveKeyIdentity(secret, 'test-pepper');
     storedHash = id.hash;
     const inserted = await ctx.db
       .insert(apiKeys)

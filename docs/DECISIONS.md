@@ -139,3 +139,27 @@ SDK. Consequences and plan:
   vitest worker options), zod (already counted). These never reach production artifacts.
 - CI wires `npm audit --omit=dev` (non-blocking) on every push; the remaining prod item is the
   documented zod@3 accepted-risk above.
+
+## Key hashing — revision (recorded during proxy/db implementation)
+
+- **Peppered HMAC-SHA256** replaces per-key random-salt+HASH. Stored `key_hash = HMAC-SHA256(pepper, secret)`
+  where `pepper` is a server-side secret (`KEY_HASH_PEPPER`, required in prod). Rationale: the key `secret`
+  is ≥32 high-entropy base62 chars, so a per-key salt adds negligible security over a constant server pepper;
+  a constant pepper makes the stored hash directly usable as the fast B-tree lookup index (no extra lookup
+  column) while still defeating raw-SHA256 rainbow tables. `key_salt` column stores the version string.
+- **Revocation cache**: key verification results cached ≤30s TTL (documented default); a revoked/expired key
+  is reflectible within that window. The 30s bound is the documented revocation latency (§4.2/§10.1).
+
+## Proxy↔DB wiring (Phase 3 core now real)
+
+- Proxy core authenticates via `findActiveKeyByHash` against Postgres, evaluates policy (global
+  `user_policies` blocklist/allowlist + argument rules) BEFORE any upstream fetch, and logs every proxied
+  request into `tool_calls` via an async batched buffer (fail-open with a drop counter). Retention trims to
+  the newest 1,000 calls/user. `/mcp` returns `X-MCProxy-Request-Id` + `Server-Timing: overhead;dur=..., upstream;dur=...`.
+- **SDK progress caveat**: the high-level `McpServer` batches all server→client notifications with the final
+  response into one SSE `data:` event, so a "streaming_tool" held in the fixture does not produce true
+  incremental progress. The proxy's no-full-buffering streaming is proven via a raw multi-event SSE fixture
+  endpoint (`/sse-test`) that emits time-spaced events — asserted first-event-arrives-before-stream-ends, plus
+  client-abort closes upstream (logged `client_aborted`).
+- Local Postgres 15 installed via apt in the dev sandbox (no docker); CI runs a `postgres:15` service container
+  and applies migrations before tests.

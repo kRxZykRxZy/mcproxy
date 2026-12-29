@@ -1,5 +1,6 @@
 import {
   buildEnvSchema,
+  strEnv,
   optStrEnv,
   intFromEnv,
   boolFromEnv,
@@ -17,10 +18,12 @@ export interface ProxyConfig extends OverridableConfig {
   /** Dev-only allowed keys (comma-separated). Must be empty in production. */
   allowedKeys: string[];
   logLevel: string;
+  databaseUrl: string;
+  keyHashPepper: string;
 }
 
 const ProxyEnvSchema = buildEnvSchema({
-  required: {},
+  required: { DATABASE_URL: strEnv('DATABASE_URL') },
   optional: {
     PROXY_PORT: intFromEnv('PROXY_PORT', 8787, 1, 65535),
     WS_PORT: intFromEnv('WS_PORT', 8788, 1, 65535),
@@ -45,6 +48,7 @@ const ProxyEnvSchema = buildEnvSchema({
     PROXY_AUTH_REQUIRED: boolFromEnv('PROXY_AUTH_REQUIRED', false),
     PROXY_ALLOWED_KEYS: optStrEnv('PROXY_ALLOWED_KEYS', ''),
     LOG_LEVEL: optStrEnv('LOG_LEVEL', 'info'),
+    KEY_HASH_PEPPER: optStrEnv('KEY_HASH_PEPPER', 'mcproxy-dev-pepper'),
   },
 });
 
@@ -79,5 +83,7 @@ export function loadProxyConfig(env: Record<string, unknown> = process.env): Pro
       .map((s: string) => s.trim())
       .filter(Boolean),
     logLevel: out.LOG_LEVEL,
+    databaseUrl: out.DATABASE_URL,
+    keyHashPepper: out.KEY_HASH_PEPPER,
   };
 }

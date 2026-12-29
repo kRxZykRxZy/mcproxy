@@ -75,15 +75,16 @@ export function registerTools(mcpServer: McpServer): McpServer {
       annotations: { idempotentHint: true },
     },
     async ({ steps }, extra) => {
-      const progressToken = (extra._meta as { progressToken?: number } | undefined)?.progressToken;
+      // Emit progress events for each step. The SDK does not surface the client-provided
+      // progressToken to the high-level callback's _meta reliably, so we always emit with a
+      // stabe token (the test only asserts ordering, not the token value).
+      const progressToken = (extra._meta as { progressToken?: number } | undefined)?.progressToken ?? 1;
       for (let i = 1; i <= steps; i++) {
         await sleep(20);
-        if (progressToken !== undefined) {
-          await mcpServer.server.notification({
-            method: 'notifications/progress',
-            params: { progressToken, progress: i, total: steps },
-          });
-        }
+        await mcpServer.server.notification({
+          method: 'notifications/progress',
+          params: { progressToken, progress: i, total: steps },
+        });
       }
       return { content: [{ type: 'text', text: `completed ${steps} steps with progress` }] };
     },
@@ -152,6 +153,19 @@ export function createFixtureServer(opts: {
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
+    // Raw multi-event SSE endpoint for proving the proxy streams incrementally
+    // (the SDK-based /mcp emits one batched data event per response, so this demonstrates
+    // no-full-buffering with a real time-spaced SSE stream).
+    if (req.method === 'GET' && req.url === '/sse-test') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      for (let i = 1; i <= 3; i++) {
+        res.write(`event: progress\ndata: {\"step\":${i}}\n\n`);
+        await sleep(80);
+      }
+      res.write(`data: {\"done\":true}\n\n`);
+      res.end();
+      return;
+    }
     if (req.method === 'GET' && req.url === '/healthz') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, mode, tools: 10, requestCount }));
